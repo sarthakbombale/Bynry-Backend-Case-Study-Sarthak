@@ -1,51 +1,61 @@
-# Bynry-Backend-Case-Study-Sarthak
+# StockFlow: B2B Inventory Management Platform
+### Candidate: Sarthak Bombale | Backend Engineering Case Study
 
-# StockFlow Backend Case Study - Bynry Inc.
+---
 
 ## Part 1: Code Review & Debugging
 
 ### Identified Issues:
-1. **No Database Transactions:** The original code commits the `Product` but might fail on `Inventory`. This causes "Partial Data" (a product with no stock record).
-2. **Missing Input Validation:** The code assumes `data['name']` and others exist. If they don't, the server crashes with a `KeyError`.
-3. **SKU Uniqueness:** There is no check to ensure the `SKU` isn't already in the database.
-4. **Security/Error Handling:** No `try...catch` blocks. If the database is down, the whole API crashes.
+1. **Lack of Atomic Transactions:** The original code performs two separate commits. If the `Product` creation succeeds but the `Inventory` creation fails, the database is left in an inconsistent state ("Ghost Products").
+2. **Missing Input Validation:** The code directly accesses `request.json` keys. If mandatory fields like `name` or `initial_quantity` are missing, the server will crash with a `KeyError` (400/500 error).
+3. **SKU Uniqueness Conflict:** The code does not verify if a `SKU` already exists before attempting a commit, leading to database constraint violations in production.
+4. **Data Type Integrity:** Prices are handled as standard floats; for B2B SaaS, this leads to precision errors. `Decimal` types should be enforced.
+5. **No Error Handling:** There are no `try...except` blocks to handle database connection timeouts or internal server errors.
 
-### The Fix:
-I would implement this using **Sequelize Transactions** to ensure that either both the Product and Inventory are saved, or nothing is saved (Atomic operation).
+### The Professional Fix:
+I have implemented the fix using **Sequelize Transactions** (Node.js) to ensure ACID compliance. This ensures that either the entire product suite is created, or the operation rolls back entirely.
 
-## Part 2: Database Design (StockFlow Schema)
+---
 
-To support multi-warehouse inventory and bundled products, I've designed a relational schema optimized for ACID compliance and scalability.
+## Part 2: Database Design (Schema Architecture)
 
-### Proposed Tables:
-1. **Companies**: `id (PK)`, `name`, `created_at`
-2. **Warehouses**: `id (PK)`, `company_id (FK)`, `name`, `location`
-3. **Products**: `id (PK)`, `sku (Unique)`, `name`, `price (Decimal)`, `is_bundle (Boolean)`
-4. **Inventory**: `product_id (FK)`, `warehouse_id (FK)`, `quantity`, `low_stock_threshold`
-5. **Suppliers**: `id (PK)`, `name`, `contact_email`
-6. **Product_Bundles**: `parent_id (FK)`, `child_id (FK)`, `quantity_required` (For "Bundle" logic)
+I have designed a normalized relational schema to handle multi-warehouse complexity and product bundling.
+
+### Proposed Entity-Relationship:
+* **Companies**: `id (PK)`, `name`, `created_at`
+* **Warehouses**: `id (PK)`, `company_id (FK)`, `name`, `location`
+* **Products**: `id (PK)`, `sku (Unique Index)`, `name`, `price (Decimal 10,2)`, `is_bundle (Boolean)`
+* **Inventory**: `product_id (FK)`, `warehouse_id (FK)`, `quantity (Int)`, `low_stock_threshold (Int)`
+    * *Note: Composite Primary Key on (product_id, warehouse_id)*
+* **Suppliers**: `id (PK)`, `name`, `contact_email`
+* **Product_Bundles**: `parent_id (FK)`, `child_id (FK)`, `quantity_required`
 
 ### Identified Gaps & Questions for Product Team:
-- **Currency/Localization:** Do we need to support multiple currencies for different warehouses?
-- **Audit Logging:** Should we track "who" changed the stock levels for security?
-- **Threshold Logic:** Is the 'Low Stock Threshold' per product globally, or specifically per warehouse?
-
-### Design Decisions:
-- **Decimal for Price:** Used `Decimal(10,2)` instead of Float to prevent rounding errors in financial transactions.
-- **Composite Key:** The `Inventory` table uses a composite key of `(product_id, warehouse_id)` to ensure a product isn't duplicated in the same warehouse.
-- **Indexing:** I would add a B-Tree index on `SKU` for lightning-fast lookups.
+- **Lead Time Tracking:** Do we need to track supplier lead times to improve the "Days until stockout" accuracy?
+- **Audit Trails:** Should we implement an `Inventory_Logs` table to track every stock movement (Inbound/Outbound/Adjustment)?
+- **Bundle Logic:** If one component of a bundle is out of stock, should the entire bundle be flagged as "Low Stock"?
 
 ---
 
 ## Part 3: API Implementation & Assumptions
 
+### Implementation Approach:
+The low-stock alert endpoint is built using an **MVC pattern**. It utilizes an inner join across `Inventory`, `Products`, and `Suppliers` to provide a comprehensive response in a single database hit, optimizing performance.
+
 ### Assumptions Made:
-1. **Recent Sales Activity:** I assumed "recent sales" refers to products sold within the last 30 days. In a production environment, I would join the `Inventory` table with a `Sales_Orders` table to verify this.
-2. **Low Stock Threshold:** I assumed the threshold is stored at the `Inventory` level (per warehouse) rather than a global product level, as different warehouses may have different lead times.
-3. **Days Until Stockout Calculation:** I used a simple linear formula: `Current Stock / Average Daily Sales Volume`.
-4. **Soft Deletes:** I assumed the system uses soft deletes for Products to maintain historical inventory logs.
+1. **Recent Sales Activity:** Assumed as any product having at least one sale record within the last 30 days.
+2. **Stockout Logic:** `days_until_stockout` is calculated as `(Current Stock / Average Daily Sales Volume)`.
+3. **Threshold Scope:** Thresholds are managed per-warehouse to account for regional demand variations.
 
 ### Edge Cases Handled:
-- **Empty Inventory:** Returns a 200 OK with an empty array rather than a 404, as a company with no low stock is a valid state.
-- **Unauthorized Access:** The `company_id` parameter should be validated against the JWT token (Auth) to prevent data leakage between different B2B clients.
-- **Supplier Availability:** If a product has no assigned supplier, the `supplier` object returns `null` to avoid breaking the frontend.
+- **Zero Sales:** Products with no recent sales are excluded from alerts to reduce noise for the user.
+- **Null Suppliers:** Handled via Left Joins to ensure the API doesn't fail if a supplier isn't yet assigned to a product.
+- **Security:** The `company_id` is a required parameter, which in a live environment would be cross-verified against the User's JWT session.
+
+---
+
+## Tech Stack Used
+- **Runtime:** Node.js
+- **Framework:** Express.js
+- **ORM:** Sequelize (MySQL/TiDB compatible)
+- **Documentation:** Markdown
